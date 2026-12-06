@@ -7,12 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		125FE9375595F1AE548A5EC7 /* RecordingHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 931253435C3937EE65F79A4D /* RecordingHost.swift */; };
 		232CB4F2D1354CBB86FE726C /* RecordingHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 931253435C3937EE65F79A4D /* RecordingHost.swift */; };
 		3F403CC8A07D030605363EE7 /* APIProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8CC914CBB849C2B05B42895 /* APIProvider.swift */; };
-		442D0B8C5FE8F92971CAE9F0 /* APIProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8CC914CBB849C2B05B42895 /* APIProvider.swift */; };
-		7B9A880DCB1FE8729435896F /* APITarget.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF56DBD3E5A69F9A99E2DBF6 /* APITarget.swift */; };
-		88FA3F91E7B982424A934D71 /* NetworkRecorder in Frameworks */ = {isa = PBXBuildFile; productRef = A9E527F065F080D7E86C83EF /* NetworkRecorder */; };
 		968B60A5DCE6D364CA6CFB6D /* SampleAppApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67035D717D2F6CEDF938156D /* SampleAppApp.swift */; };
 		AB737445BD920B89D5B1B63B /* E2ERecordingTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F0A2FBA84CFACF50D97B9D7 /* E2ERecordingTest.swift */; };
 		C9EB6E9B341589E99A722A96 /* APITarget.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF56DBD3E5A69F9A99E2DBF6 /* APITarget.swift */; };
@@ -43,14 +39,6 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
-		57AF1AEF21D14CE39D40D95E /* Frameworks */ = {
-			isa = PBXFrameworksBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				88FA3F91E7B982424A934D71 /* NetworkRecorder in Frameworks */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
 		9923C1DC7DBFB3FC9A16688E /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -145,7 +133,6 @@
 			buildConfigurationList = 5DFBA120DBED56D7117FFEED /* Build configuration list for PBXNativeTarget "SampleAppUITests" */;
 			buildPhases = (
 				3FD82553ABCD9402A9B55F17 /* Sources */,
-				57AF1AEF21D14CE39D40D95E /* Frameworks */,
 			);
 			buildRules = (
 			);
@@ -154,7 +141,6 @@
 			);
 			name = SampleAppUITests;
 			packageProductDependencies = (
-				A9E527F065F080D7E86C83EF /* NetworkRecorder */,
 			);
 			productName = SampleAppUITests;
 			productReference = 997FF25365ADA61EDECD7E4E /* SampleAppUITests.xctest */;
@@ -175,7 +161,6 @@
 				};
 			};
 			buildConfigurationList = 7FCD0870993D894B84E16173 /* Build configuration list for PBXProject "SampleApp" */;
-			compatibilityVersion = "Xcode 14.0";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -188,6 +173,7 @@
 				87293ED7DBE36494EC6228BA /* XCLocalSwiftPackageReference "../sdk" */,
 			);
 			preferredProjectObjectVersion = 77;
+			productRefGroup = EC09C6124F53F34B3B06618A /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
@@ -202,10 +188,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				442D0B8C5FE8F92971CAE9F0 /* APIProvider.swift in Sources */,
-				7B9A880DCB1FE8729435896F /* APITarget.swift in Sources */,
 				AB737445BD920B89D5B1B63B /* E2ERecordingTest.swift in Sources */,
-				125FE9375595F1AE548A5EC7 /* RecordingHost.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -465,10 +448,6 @@
 
 /* Begin XCSwiftPackageProductDependency section */
 		04E410EBA6C6E29D21B2FFAD /* NetworkRecorder */ = {
-			isa = XCSwiftPackageProductDependency;
-			productName = NetworkRecorder;
-		};
-		A9E527F065F080D7E86C83EF /* NetworkRecorder */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = NetworkRecorder;
 		};

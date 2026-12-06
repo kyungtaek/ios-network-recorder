@@ -44,7 +44,7 @@ Developer receives .har → replays traffic locally → reproduces & fixes bug
 ```swift
 // Package.swift
 dependencies: [
-    .package(url: "https://github.com/kyungtaek/ios-network-recorder.git", from: "0.1.0")
+    .package(url: "https://github.com/kyungtaek/ios-network-recorder.git", from: "0.2.0")
 ],
 targets: [
     .target(
@@ -125,7 +125,7 @@ let recorderPlugin = MoyaRecorderPlugin(
 ### Pausing mid-session
 
 ```swift
-await recordingSession.pauseRecording()   // entries accumulate but are not saved
+await recordingSession.pauseRecording()   // completions during the pause are excluded
 await recordingSession.resumeRecording()
 ```
 
@@ -164,14 +164,16 @@ Moya's plugin callbacks do not expose separate send/wait/receive phases. Timings
 
 ## Session Persistence
 
-Each app launch automatically creates a new `RecordingSession` via `SessionStore`. Sessions are stored on disk and survive app restarts.
+Choose the mode when creating a session. The default `RecordingSession()` keeps traffic in memory. With `.harFile`, completed responses also accumulate in a valid HAR on disk while recording. Each successful write atomically publishes the new entries; a process restart can read the last committed file before anyone taps Share.
+
+File mode retains the in-memory snapshot for existing callers. If disk I/O fails, `await session.archiveError` reports the failure. The next append or `try await session.flushArchive()` retries outstanding entries. A share export is a separate, chronologically sorted snapshot.
 
 ```swift
 // App launch (AppDelegate / @main)
-let session = try await SessionStore.shared.startNewSession()
+let session = try await SessionStore.shared.startNewSession(storageMode: .harFile)
 let plugin  = MoyaRecorderPlugin(session: session)
 
-// On stop / entering background
+// For a memory-mode store session, checkpoint on stop or background.
 try await SessionStore.shared.persist(session)
 
 // Query sessions
@@ -185,7 +187,7 @@ let url = try await SessionStore.shared.exportSession(id: items[1].meta.id)
 
 Sessions not updated for **7 days** are automatically purged on the next app launch.
 
-Storage location: `ApplicationSupport/ios-network-recorder/sessions/{uuid}.nrsession`
+New archives live at `Application Support/ios-network-recorder/sessions/{uuid}.har`. They include a `_session` extension for list and retention metadata. Existing `.nrsession` files remain readable, exportable and subject to the same seven-day retention. For a custom directory, use `SessionStore(directory:)` or `try RecordingSession(storageMode: .harFile, directory: url)`.
 
 ---
 
@@ -201,7 +203,7 @@ ios-network-recorder/
 │   │   ├── Store/              # SessionStore, SessionMeta
 │   │   ├── Exporter/           # HARExporter
 │   │   └── UI/                 # SessionListViewController (iOS)
-│   └── Tests/NetworkRecorderTests/   # 52 unit tests
+│   └── Tests/NetworkRecorderTests/   # SDK unit tests
 ├── SampleApp/                  # Xcode demo app (XcodeGen)
 ├── prism/                      # OpenAPI mock server for E2E tests
 └── scripts/harness.py          # Multi-agent dev harness
@@ -220,11 +222,15 @@ cd sdk && xcrun swift test
 xcodegen generate --spec SampleApp/project.yml
 xcodebuild -project SampleApp/SampleApp.xcodeproj \
   -scheme SampleApp \
-  -destination 'platform=iOS Simulator,name=iPhone 16,OS=18.6' \
+  -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
   build
 
-# Prism mock server (for E2E)
+# Start the mock server before running the SampleApp UI tests
 npx @stoplight/prism-cli mock prism/openapi.yaml --port 4010
+
+# In another terminal, use an available iOS simulator UUID.
+xcodebuild test -project SampleApp/SampleApp.xcodeproj -scheme SampleApp \
+  -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" -parallel-testing-enabled NO
 ```
 
 ---
@@ -302,7 +308,7 @@ QA 버그 발견 → "HAR 내보내기" 탭 → AirDrop/Jira로 .har 파일 공�
 ```swift
 // Package.swift
 dependencies: [
-    .package(url: "https://github.com/kyungtaek/ios-network-recorder.git", from: "0.1.0")
+    .package(url: "https://github.com/kyungtaek/ios-network-recorder.git", from: "0.2.0")
 ],
 targets: [
     .target(
@@ -329,6 +335,15 @@ let recorderPlugin = MoyaRecorderPlugin(session: recordingSession)
 
 let provider = MoyaProvider<MyAPI>(plugins: [recorderPlugin])
 ```
+
+기본값인 `RecordingSession()`은 트래픽을 메모리에 기록합니다. 파일 보관이 필요하면 세션 생성 시 `.harFile`을 선택합니다.
+
+```swift
+let session = try await SessionStore.shared.startNewSession(storageMode: .harFile)
+let plugin = MoyaRecorderPlugin(session: session)
+```
+
+응답이 완료되면 메모리 기록과 함께 세션별 `.har` 파일을 갱신합니다. 공유 전에 앱을 종료해도 마지막으로 저장한 요청까지 다시 열 수 있습니다. 쓰기 오류는 `await session.archiveError`로 확인하고 `try await session.flushArchive()`로 재시도할 수 있습니다. 기존 `.nrsession` 파일도 목록에서 조회하고 내보낼 수 있습니다.
 
 ### 2. 녹화 시작 / 중지
 

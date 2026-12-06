@@ -1,22 +1,20 @@
-// APIProvider.swift — Shared MoyaProvider wired with the NetworkRecorder plugin.
-
 import Moya
 import NetworkRecorder
 
-/// Singleton Moya provider with the recorder plugin installed.
-///
-/// `session` is exposed so `RecordingHost` can drive start/stop/export
-/// without reaching through the provider internals.
+/// Install a fresh recorder plugin for each recording.
 @MainActor
-class APIProvider {
-    static let shared = APIProvider()
+final class APIProvider {
+    private let provider: MoyaProvider<APITarget>
 
-    let session = RecordingSession()
+    init(session: RecordingSession) {
+        provider = MoyaProvider(plugins: [MoyaRecorderPlugin(session: session)])
+    }
 
-    private(set) lazy var provider: MoyaProvider<APITarget> = {
-        let plugin = MoyaRecorderPlugin(session: session)
-        return MoyaProvider<APITarget>(plugins: [plugin])
-    }()
-
-    private init() {}
+    func request(_ target: APITarget) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            provider.request(target) { result in
+                continuation.resume(with: result.map { _ in () }.mapError { $0 as Error })
+            }
+        }
+    }
 }

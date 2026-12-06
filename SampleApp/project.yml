@@ -38,11 +38,8 @@ targets:
     platform: iOS
     deploymentTarget: "17.0"
     sources:
-      - path: SampleApp/Networking
       - path: SampleAppUITests
     dependencies:
-      - package: NetworkRecorder
-        product: NetworkRecorder
       - target: SampleApp
     info:
       path: SampleAppUITests/Info.plist
