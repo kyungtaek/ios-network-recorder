@@ -11,6 +11,28 @@ final class PendingStore: @unchecked Sendable {
     private var map: [String: PendingEntry] = [:]
     private var insertionOrder: [String] = []
 
+    private var acceptingCompletions = false
+    private var completed: [HAREntry] = []
+
+    /// Called before Moya delivers its completion to the host. Only the first
+    /// queued response needs to schedule a drain on the session actor.
+    func enqueue(_ entry: HAREntry) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard acceptingCompletions else { return false }
+        completed.append(entry)
+        return completed.count == 1
+    }
+
+    func takeCompleted(recording: Bool? = nil) -> [HAREntry] {
+        lock.lock()
+        defer { lock.unlock() }
+        if let recording { acceptingCompletions = recording }
+        let batch = completed
+        completed = []
+        return batch
+    }
+
     func insert(_ entry: PendingEntry) {
         lock.lock()
         defer { lock.unlock() }
@@ -45,6 +67,8 @@ final class PendingStore: @unchecked Sendable {
     func reset() {
         lock.lock()
         defer { lock.unlock() }
+        acceptingCompletions = false
+        completed = []
         map.removeAll()
         insertionOrder.removeAll()
     }

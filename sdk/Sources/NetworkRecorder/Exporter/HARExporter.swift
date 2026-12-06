@@ -28,7 +28,7 @@ public struct HARExporter {
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
         e.dateEncodingStrategy = .custom { date, enc in
             var c = enc.singleValueContainer()
-            try c.encode(HARDateFormatter.iso8601.string(from: date))
+            try c.encode(HARDateFormatter.timestamp(date))
         }
         return e
     }

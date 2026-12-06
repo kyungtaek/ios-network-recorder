@@ -215,31 +215,35 @@ final class MoyaRecorderPluginTests: XCTestCase {
 
     // MARK: - didReceive
 
-    func test_didReceive_success_writesEntry() async throws {
-        let session = RecordingSession()
+    func test_stopImmediatelyAfterDidReceive_commitsCompletedCallbacksAndExcludesPausedOnes() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = SessionStore(directory: directory)
+        let session = try await store.startNewSession(storageMode: .harFile)
         let clock = MockClock(date: Date(timeIntervalSinceReferenceDate: 0))
         let plugin = makePlugin(session: session, clock: clock)
+        let request = URLRequest(url: URL(string: "https://api.example.com/users")!)
 
         await session.startRecording()
+        let paused = runPrepareAndWillSend(plugin: plugin, request: request)
+        await session.pauseRecording()
+        plugin.didReceive(.success(makeResponse(statusCode: 418, urlRequest: paused)), target: MockTarget())
 
-        let request = URLRequest(url: URL(string: "https://api.example.com/users")!)
-        let prepared = plugin.prepare(request, target: MockTarget())
-        plugin.willSend(MockRequest(urlRequest: prepared), target: MockTarget())
-
-        // Advance clock to simulate 100ms elapsed
+        await session.resumeRecording()
+        let captured = runPrepareAndWillSend(plugin: plugin, request: request)
         clock.nowDate = Date(timeIntervalSinceReferenceDate: 0.1)
+        let body = #"{"id":1}"#
+        let response = makeResponse(statusCode: 200, data: Data(body.utf8), urlRequest: captured)
+        plugin.didReceive(.success(response), target: MockTarget())
+        await session.stopRecording()
 
-        let bodyData = Data("{\"id\":1}".utf8)
-        let moyaResponse = makeResponse(statusCode: 200, data: bodyData, urlRequest: prepared)
-        plugin.didReceive(.success(moyaResponse), target: MockTarget())
-
-        // Wait for async Task { await session.append } to complete
-        try await _Concurrency.Task.sleep(nanoseconds: 50_000_000)
-
+        let persisted = try await SessionStore(directory: directory).loadEntries(id: session.id)
         let entries = await session.snapshot()
+        XCTAssertEqual(persisted, entries)
         XCTAssertEqual(entries.count, 1)
-        let entry = entries[0]
+        let entry = try XCTUnwrap(entries.first)
         XCTAssertEqual(entry.response.status, 200)
+        XCTAssertEqual(entry.response.content.text, body)
         XCTAssertEqual(entry.time, 100, accuracy: 1.0)
     }
 

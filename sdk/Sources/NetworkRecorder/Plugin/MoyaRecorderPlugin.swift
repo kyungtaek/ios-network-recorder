@@ -163,7 +163,9 @@ public final class MoyaRecorderPlugin: PluginType {
         )
 
         let capturedSession = session
-        _Concurrency.Task { await capturedSession.append(entry) }
+        if capturedSession.pending.enqueue(entry) {
+            _Concurrency.Task { await capturedSession.drainCompleted() }
+        }
     }
 
     // MARK: - Private helpers

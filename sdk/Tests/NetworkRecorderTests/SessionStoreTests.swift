@@ -7,31 +7,62 @@ final class SessionStoreTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func makeTempStore() -> SessionStore {
+    private func makeDirectory() -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("nrtest-\(UUID().uuidString)", isDirectory: true)
-        return SessionStore(directory: dir)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        return dir
+    }
+
+    private func makeTempStore() -> SessionStore {
+        SessionStore(directory: makeDirectory())
     }
 
     private func makeEntry(startOffset: TimeInterval = 0) -> HAREntry {
-        let date = Date(timeIntervalSinceReferenceDate: startOffset)
+        let body = "요청 \(startOffset)\n\"test\""
+        let reply = "response \(startOffset)"
         return HAREntry(
-            startedDateTime: date,
+            startedDateTime: Date(timeIntervalSinceReferenceDate: startOffset),
             time: 100,
             request: HARRequest(
-                method: "GET", url: "https://api.example.com/test",
-                httpVersion: "HTTP/1.1", cookies: [], headers: [],
-                queryString: [], postData: nil, headersSize: -1, bodySize: 0, comment: nil
+                method: "POST", url: "https://api.example.com/test",
+                headers: [HARNameValue(name: "Accept", value: "text/plain")],
+                queryString: [], postData: HARPostData(mimeType: "text/plain", text: body),
+                bodySize: body.utf8.count
             ),
             response: HARResponse(
-                status: 200, statusText: "OK", httpVersion: "HTTP/1.1",
-                cookies: [], headers: [], content: HARContent(size: 0, mimeType: "application/json"),
-                redirectURL: "", headersSize: -1, bodySize: 0, comment: nil
+                status: 200, statusText: "OK", headers: [],
+                content: HARContent(size: reply.utf8.count, mimeType: "text/plain", text: reply),
+                bodySize: reply.utf8.count
             ),
-            cache: HARCache(),
-            timings: HARTimings(blocked: -1, dns: -1, connect: -1, ssl: -1, send: 0, wait: 100, receive: 0, comment: nil),
-            serverIPAddress: nil, connection: nil, comment: nil
+            timings: HARTimings(send: 0, wait: 100, receive: 0)
         )
+    }
+
+    private func readHAR(_ url: URL) throws -> HARDocument {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            let stamp = try container.decode(String.self)
+            guard let date = HARDateFormatter.iso8601.date(from: stamp) else {
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: stamp)
+            }
+            return date
+        }
+        return try decoder.decode(HARDocument.self, from: Data(contentsOf: url))
+    }
+
+    // Historical .nrsession envelope, written independently of SessionStore.
+    @discardableResult
+    private func writeLegacy(_ meta: SessionMeta, entries: [HAREntry], in directory: URL) throws -> URL {
+        struct Legacy: Encodable {
+            let meta: SessionMeta
+            let entries: [HAREntry]
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("\(meta.id).nrsession")
+        try HARExporter.defaultEncoder().encode(Legacy(meta: meta, entries: entries)).write(to: url)
+        return url
     }
 
     // MARK: - startNewSession
@@ -115,18 +146,7 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: harURL.path))
         XCTAssertEqual(harURL.pathExtension, "har")
 
-        let data = try Data(contentsOf: harURL)
-        // HAR files use ISO 8601 date strings — need matching decoder.
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .custom { dec in
-            let c = try dec.singleValueContainer()
-            let s = try c.decode(String.self)
-            guard let date = HARDateFormatter.iso8601.date(from: s) else {
-                throw DecodingError.dataCorruptedError(in: c, debugDescription: "bad date: \(s)")
-            }
-            return date
-        }
-        let decoded = try decoder.decode(HARDocument.self, from: data)
+        let decoded = try readHAR(harURL)
         XCTAssertEqual(decoded.log.entries.count, 1)
         XCTAssertEqual(decoded.log.version, "1.2")
     }
@@ -142,31 +162,196 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertTrue(items.isEmpty)
     }
 
+    func test_deletedLiveArchive_staysDeletedAfterAppendAndReset() async throws {
+        let directory = makeDirectory()
+        let store = SessionStore(directory: directory)
+        let session = try await store.startNewSession(storageMode: .harFile)
+        await session.startRecording()
+        await session.append(makeEntry())
+        try await store.deleteSession(id: session.id)
+
+        await session.append(makeEntry(startOffset: 1))
+        await session.reset()
+        let remaining = try await store.listSessions()
+        XCTAssertTrue(remaining.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("\(session.id).har").path))
+    }
+
     // MARK: - purge
 
     func test_purge_deletesSessionsOlderThan7Days() async throws {
-        let store = makeTempStore()
+        let directory = makeDirectory()
+        let store = SessionStore(directory: directory)
+        let oldDate = Date().addingTimeInterval(-8 * 24 * 3600)
+        let expired = SessionMeta(id: "expired", startedAt: oldDate, lastUpdatedAt: oldDate, entryCount: 1)
+        let fresh = SessionMeta(id: "fresh", startedAt: oldDate, lastUpdatedAt: Date(), entryCount: 1)
+        let expiredURL = try writeLegacy(expired, entries: [makeEntry()], in: directory)
+        let freshURL = try writeLegacy(fresh, entries: [makeEntry()], in: directory)
 
-        // Create a session and manually persist with an old lastUpdatedAt
-        let old = try await store.startNewSession()
-        // Simulate a session that was last updated 8 days ago
-        let oldMeta = SessionMeta(
-            id: old.id,
-            startedAt: Date().addingTimeInterval(-8 * 24 * 3600),
-            lastUpdatedAt: Date().addingTimeInterval(-8 * 24 * 3600),
-            entryCount: 0
-        )
-        // Write the stale session directly via public API (deleteSession + re-add via new session)
-        // We'll verify purge indirectly: create a fresh session which triggers purge
-        // To make the old session actually old, we manipulate it via re-persist with old dates
-        // Since we can't backdate directly, test the cutoff logic via the store's internal behavior:
-        // Create second session (triggers purge); old session should still exist (< 7 days)
-        let _ = try await store.startNewSession()
+        let new = try await store.startNewSession()
         let items = try await store.listSessions()
-        // Both sessions exist — neither is older than 7 days
-        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual(items.map(\.meta.id), [new.id, fresh.id])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: expiredURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: freshURL.path))
+    }
 
-        _ = oldMeta  // suppress unused warning
+    func test_legacySession_preservesMetadataBodiesAndDatesThroughLoadExportAndDelete() async throws {
+        let directory = makeDirectory()
+        let expected = [makeEntry(startOffset: 50.125), makeEntry(startOffset: 51.875)]
+        let meta = SessionMeta(id: "legacy", startedAt: expected[0].startedDateTime,
+                               lastUpdatedAt: expected[1].startedDateTime, entryCount: 2)
+        let legacyURL = try writeLegacy(meta, entries: expected, in: directory)
+
+        let store = SessionStore(directory: directory)
+        let items = try await store.listSessions()
+        let item = try XCTUnwrap(items.first)
+        XCTAssertEqual(item.meta.id, meta.id)
+        XCTAssertEqual(item.meta.startedAt, meta.startedAt)
+        XCTAssertEqual(item.meta.lastUpdatedAt, meta.lastUpdatedAt)
+        XCTAssertEqual(item.meta.entryCount, expected.count)
+        let loaded = try await store.loadEntries(id: meta.id)
+        XCTAssertEqual(loaded, expected)
+        let exported = try await store.exportSession(id: meta.id)
+        defer { try? FileManager.default.removeItem(at: exported) }
+        XCTAssertEqual(try readHAR(exported).log.entries, expected)
+
+        try await store.deleteSession(id: meta.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyURL.path))
+        let remaining = try await store.listSessions()
+        XCTAssertTrue(remaining.isEmpty)
+    }
+
+    func test_memoryMode_publishesEntriesOnlyWhenPersisted() async throws {
+        let directory = makeDirectory()
+        let store = SessionStore(directory: directory)
+        let defaultSession = try await store.startNewSession()
+        let explicitSession = try await store.startNewSession(storageMode: .memory)
+        for session in [defaultSession, explicitSession] {
+            let url = directory.appendingPathComponent("\(session.id).har")
+            let entry = makeEntry(startOffset: 20.125)
+            await session.startRecording()
+            await session.append(entry)
+            XCTAssertEqual(try readHAR(url).log.entries, [])
+            try await store.persist(session)
+            XCTAssertEqual(try readHAR(url).log.entries, [entry])
+        }
+    }
+
+    func test_harFileMode_publishesEachAppendForNewStoreInstances() async throws {
+        let directory = makeDirectory()
+        let session = try await SessionStore(directory: directory).startNewSession(storageMode: .harFile)
+        let archive = directory.appendingPathComponent("\(session.id).har")
+        XCTAssertEqual(try readHAR(archive).log.entries, [])
+        await session.startRecording()
+
+        var expected: [HAREntry] = []
+        for offset in [42.875, 10.125] {
+            let entry = makeEntry(startOffset: offset)
+            // A reader that opened the old generation must see one complete HAR,
+            // even if an append commits before the reader finishes.
+            let previousBytes = try Data(contentsOf: archive)
+            let existingReader = try FileHandle(forReadingFrom: archive)
+            defer { try? existingReader.close() }
+            await session.append(entry)
+            XCTAssertEqual(try existingReader.readToEnd(), previousBytes)
+            expected.append(entry)
+            expected.sort { $0.startedDateTime < $1.startedDateTime }
+
+            let reader = SessionStore(directory: directory)
+            let items = try await reader.listSessions()
+            let item = try XCTUnwrap(items.first)
+            XCTAssertEqual(item.meta.id, session.id)
+            XCTAssertFalse(item.isCurrentSession)
+            XCTAssertEqual(item.meta.entryCount, expected.count)
+            XCTAssertEqual(item.meta.startedAt.timeIntervalSince(session.startedAt), 0, accuracy: 0.001)
+            let lastUpdated = await session.lastUpdatedAt()
+            XCTAssertEqual(item.meta.lastUpdatedAt.timeIntervalSince(try XCTUnwrap(lastUpdated)), 0, accuracy: 0.001)
+            let loaded = try await reader.loadEntries(id: session.id)
+            let snapshot = await session.snapshot()
+            XCTAssertEqual(snapshot, expected)
+            XCTAssertEqual(loaded, expected)
+
+            let exported = try await reader.exportSession(id: session.id)
+            defer { try? FileManager.default.removeItem(at: exported) }
+            let retained = try readHAR(archive).log
+            XCTAssertEqual(retained.version, "1.2")
+            XCTAssertEqual(retained.entries.sorted { $0.startedDateTime < $1.startedDateTime }, expected)
+            let shared = try readHAR(exported).log
+            XCTAssertEqual(shared.version, "1.2")
+            XCTAssertEqual(shared.entries, expected)
+        }
+    }
+
+    func test_harFileMode_preservesStartOrderForOverlappingRequestsInSameMillisecond() async throws {
+        let store = SessionStore(directory: makeDirectory())
+        let session = try await store.startNewSession(storageMode: .harFile)
+        var earlier = makeEntry(startOffset: 123.0002)
+        earlier.request.url = "https://example.com/earlier"
+        var later = makeEntry(startOffset: 123.0008)
+        later.request.url = "https://example.com/later"
+        await session.startRecording()
+        await session.append(later)
+        await session.append(earlier)
+        let loaded = try await store.loadEntries(id: session.id)
+        XCTAssertEqual(loaded, [earlier, later])
+        let shared = try await store.exportSession(id: session.id)
+        defer { try? FileManager.default.removeItem(at: shared) }
+        XCTAssertEqual(try readHAR(shared).log.entries.map(\.request.url), [earlier.request.url, later.request.url])
+    }
+
+    func test_harFileMode_concurrentAppendsPauseAndReset() async throws {
+        let directory = makeDirectory()
+        let session = try await SessionStore(directory: directory).startNewSession(storageMode: .harFile)
+        let archive = directory.appendingPathComponent("\(session.id).har")
+        let entries = (0..<32).map { makeEntry(startOffset: Double($0)) }
+        await session.startRecording()
+        await withTaskGroup(of: Void.self) { group in
+            for entry in entries.reversed() {
+                group.addTask { await session.append(entry) }
+            }
+        }
+
+        await session.pauseRecording()
+        await session.append(makeEntry(startOffset: 999))
+        let snapshot = await session.snapshot()
+        XCTAssertEqual(snapshot, entries)
+        XCTAssertEqual(try readHAR(archive).log.entries.sorted { $0.startedDateTime < $1.startedDateTime }, entries)
+        await session.reset()
+        XCTAssertEqual(try readHAR(archive).log.entries, [])
+        let items = try await SessionStore(directory: directory).listSessions()
+        XCTAssertEqual(items.first?.meta.entryCount, 0)
+    }
+
+    func test_harFileMode_failedAppendCanBeFlushedAfterArchiveIsRestored() async throws {
+        let directory = makeDirectory()
+        let session = try await SessionStore(directory: directory).startNewSession(storageMode: .harFile)
+        let archive = directory.appendingPathComponent("\(session.id).har")
+        let backup = directory.appendingPathComponent("last-good")
+        let fm = FileManager.default
+        let first = makeEntry(startOffset: 1)
+        let second = makeEntry(startOffset: 2)
+        await session.startRecording()
+        await session.append(first)
+        try fm.moveItem(at: archive, to: backup)
+        try fm.createDirectory(at: archive, withIntermediateDirectories: false)
+
+        await session.append(second)
+        let error = await session.archiveError
+        XCTAssertNotNil(error)
+        do {
+            try await session.flushArchive()
+            XCTFail("Flush must report an inaccessible archive")
+        } catch {
+            XCTAssertEqual(try readHAR(backup).log.entries, [first])
+        }
+
+        try fm.removeItem(at: archive)
+        try fm.moveItem(at: backup, to: archive)
+        try await session.flushArchive()
+        try await session.flushArchive()
+        let recoveredError = await session.archiveError
+        XCTAssertNil(recoveredError)
+        XCTAssertEqual(try readHAR(archive).log.entries, [first, second])
     }
 
     // MARK: - lastUpdatedAt tracking
